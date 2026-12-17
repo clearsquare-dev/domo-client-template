@@ -11,7 +11,8 @@ Built for Clearsquare's Domo implementation work; self-contained so any teammate
 | `CLAUDE.md` | The operating guide Claude Code reads — safety posture, auth, API rules, endpoints. Customize the **Context for this Project** block per client. |
 | `SETUP.md` | Step-by-step checklist for standing up a new client workspace. |
 | `.env.example` | Template for the two required vars (`DOMO_INSTANCE`, `DOMO_ACCESS_TOKEN`). Copy to `.env`. |
-| `.claude/skills/` | Four bundled Domo skills, auto-discovered by Claude Code on clone. |
+| `.claude/skills/` | The bundled Domo skills, auto-discovered by Claude Code. This is the shared source for every client project. |
+| `link-skills.sh` | Links a client project's skills to the copies here. See **Shared skills**. |
 | `manual/` | Main workspace for analysis and data engineering, organized by data source. |
 | `apps/` | Domo Custom Apps (vanilla JS + HTML + CSS + Tailwind CDN). |
 | `qa/` | Quality-assurance scripts and one-offs. |
@@ -24,6 +25,33 @@ Built for Clearsquare's Domo implementation work; self-contained so any teammate
 | `domo-query-dataset` | Query column values from a dataset, with optional filters. |
 | `domo-dataflow` | Read and modify Magic ETL dataflows. |
 | `domo-apps` | Build and deploy Domo Custom Apps. |
+| `domo-card` | Read and diagnose Domo cards. |
+| `domo-app-studio-build` | Create datasets, native KPI cards and App Studio pages through the API. |
+| `domo-workflow-rest` | Build and deploy Workflows and Code Engine packages over REST. |
+| `domo-prospect-demo` | Build a themed demo dashboard from a prospect's website. |
+
+## Shared skills
+
+Client projects link to the skills in this repo instead of keeping their own copies, so an improvement made in one project reaches all of them.
+
+**Set up once.** Clone this repo next to your client folders, then link each project:
+
+```bash
+git clone https://github.com/clearsquare-dev/domo-client-template.git
+cd domo-client-template
+./link-skills.sh --dry-run "../Acme"   # preview
+./link-skills.sh "../Acme"
+```
+
+Existing copies are moved to `.claude/skills-backup-<timestamp>/` in the project. A copy that differs from this repo is skipped, so edits that haven't been promoted aren't lost.
+
+**Get updates:** run `git pull` here. If new skills were added, run `link-skills.sh` again.
+
+**Promote an improvement:** editing a skill in a linked project edits the file here. Check it for client names, IDs and data, then branch, commit and open a pull request from this folder. Switch back to `main` afterwards, because linked projects use whichever branch is checked out.
+
+**Project-only skills** stay as normal folders in that project's `.claude/skills/`.
+
+Links only work where this repo is cloned. If a client repo is shared with people who don't have it, keep real copies there.
 
 ## For coworkers: how to use this template
 
@@ -36,7 +64,7 @@ Built for Clearsquare's Domo implementation work; self-contained so any teammate
   cd domo-acme
   ```
 
-This gives a clean repo with the client as `origin` and no link back to the template. (Cloning this template directly is only for reading it or improving the template itself.)
+This gives a clean repo with the client as `origin` and no link back to the template. (Clone this template directly only to share its skills across projects, as described above, or to improve the template itself.)
 
 ## Quick start
 
@@ -70,4 +98,4 @@ The default path uses a long-lived **developer access token** (`DOMO_ACCESS_TOKE
 
 - `.env`, `.venv/`, `.domo_cli/`, and `.idea/` are gitignored — secrets and machine-specific files never get committed.
 - No Python environment ships with the template. If a one-off script needs Python, create your own (gitignored) virtualenv.
-- The bundled skills are point-in-time copies. If the canonical skills are updated, refresh the copies here.
+- **Use this template** gives a new client repo point-in-time copies of the skills. Run `link-skills.sh` on it to get later updates.

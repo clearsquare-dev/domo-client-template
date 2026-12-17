@@ -1,11 +1,12 @@
 ---
 name: domo-dataflow
-description: Read, understand, and update Domo Magic ETL dataflows. Use this skill whenever the user mentions a dataflow by name or ID, wants to inspect what a dataflow does, needs to modify transformation logic (add/remove columns, change join keys, update ReplaceString mappings, add filter conditions), or wants to understand the data lineage of a Domo ETL pipeline. Trigger even if the user just says something like "look at the customer dataflow" or "update the region mappings in the dataflow" — any reference to a Domo dataflow warrants this skill.
+description: Read, understand, and update Domo Magic ETL dataflows. Use this skill whenever the user mentions a dataflow by name or ID, wants to inspect what a dataflow does, needs to modify transformation logic (add/remove columns, change join keys, update ReplaceString mappings, add filter conditions), or wants to understand the data lineage of a Domo ETL pipeline. Trigger even if the user just says something like "look at the customer dataflow" or "update the region mappings in the dataflow" — any reference to a Domo dataflow warrants this skill. Also use it to read or change a connector dataset's refresh schedule ("schedule this connector", "run this dataset daily at 6 am", "why isn't this dataset updating").
 ---
 
 # domo-dataflow
 
-Fetch, interpret, and modify Domo Magic ETL dataflows using the internal API.
+Fetch, interpret, and modify Domo Magic ETL dataflows using the internal API. Also covers the refresh
+schedule of the connector datasets that feed them (see *Connector schedules*).
 
 ---
 
@@ -131,11 +132,64 @@ Tile JSON template (add a matching `{"id", "type": "Tile", "x", "y"}` entry to `
   "notes": [], "columnSettings": {},
   "statements": ["WITH x AS (SELECT ... FROM `Stripe Refunds`) SELECT ... FROM x"],
   "tables": [{"name": "Refund Summary", "id": "SQL-<uuid>", "previewRowLimit": null}],
-  "gui": {"x": 2560, "y": 96, "color": null, "colorSource": null, "sampleJson": null}
+  "gui": {"x": 224, "y": 160, "color": null, "colorSource": null, "sampleJson": null}
 }
 ```
 
+**No subqueries inside expressions** (e.g. `WHERE (SELECT c FROM h) > 0`): Magic ETL fails with
+"expressions subqueries are not yet supported". Compute the value in a CTE and `CROSS JOIN` it in
+instead (`SELECT x.* FROM t x CROSS JOIN h WHERE h.c > 0`). Verified 2026-12-10.
+
 Dialect notes: MySQL-flavored — `IFNULL`, `DATEDIFF(a,b)`, `CURDATE()`, `DATE_ADD(d, INTERVAL 1 YEAR)`, `STR_TO_DATE`, `CAST(NULL AS STRING)`, `LAG/LEAD/RANK/ROW_NUMBER ... OVER`, `COUNT(DISTINCT)`, `a.*` on CTE aliases. Column names with spaces go in backticks.
+
+**`ORDER BY` resolves against the SELECT's OUTPUT column names, not the input ones.**
+`GROUP BY` resolves against the input. So this fails at run time with
+`DP-0001 Column referenced but not found` even though it is valid MySQL:
+
+```sql
+SELECT `AccountingVersion` AS `Accounting Version`, ... FROM stacked
+GROUP BY `AccountingVersion`          -- OK   (input name)
+ORDER BY `AccountingVersion`          -- FAILS: after projection it is `Accounting Version`
+```
+
+Same trap with a table-qualified alias: `SELECT d.`k` AS `RowKey` ... ORDER BY d.`k``
+fails; write `ORDER BY `RowKey``. Before a PUT, check every `ORDER BY` term against
+the tile's own output names. Verified 2026-10-20.
+
+### Canvas layout — two grid spaces between tiles
+
+Whenever you add, move or rebuild tiles, lay the canvas out to this standard. It is
+the house style, not a suggestion — otherwise the layout gets redone by hand.
+
+| | value |
+|---|---|
+| Horizontal step (one pipeline stage to the next) | **`x += 128`** |
+| Vertical step (parallel branch rows) | **`y += 192`** |
+| First tile (a source `LoadFromVault`) | **`(96, 160)`** |
+| Grid | every coordinate a multiple of **32** |
+
+The grid cell is 32px and a tile is 64px wide, so `128` = tile + **two** spaces.
+Do not use wider steps; `x += 320` sprawls a 13-tile flow past the viewport.
+
+The flow must **read left to right**: a tile sits to the right of everything it
+depends on and to the left of its consumers. Compute `x` from parents
+(`x = max(parent.x) + 128`) and give siblings distinct `y` 192 apart. **Never copy a
+neighbouring tile's `gui` block** — that is how tiles end up left of their own inputs.
+
+Assert all of this before the PUT, and mirror the identical coordinates into
+`gui.canvases.default.elements`:
+
+```python
+els = {e['id']: e for e in flow['gui']['canvases']['default']['elements']}
+byid = {a['id']: a for a in flow['actions']}
+for a in flow['actions']:
+    g = a['gui']
+    assert g['x'] % 32 == 0 and g['y'] % 32 == 0, a['name']
+    parents = [byid[p] for p in (a.get('dependsOn') or []) if p in byid]
+    if parents:
+        assert g['x'] == max(p['gui']['x'] for p in parents) + 128, a['name']
+    assert (els[a['id']]['x'], els[a['id']]['y']) == (g['x'], g['y']), a['name']
+```
 
 ### Handling unknown tile types
 
@@ -256,6 +310,91 @@ for action in flow['actions']:
             if f['leftField'] == 'active':
                 f['rightValue']['value'] = '1'  # change the value being compared
 ```
+
+---
+
+## Connector schedules
+
+A connector dataset's schedule lives on its **stream**, not on the dataset. Verified on a Google Ads
+connector (2026-12-15): Manual changed to daily, query and account preserved, no run started by saving.
+
+### Before changing anything
+
+1. **Find the stream:** `GET /api/data/v3/datasources/{datasetId}` returns `streamId`.
+2. **Read it:** `GET /api/data/v1/streams/{streamId}`. Don't print the whole object, because it includes
+   account details.
+3. **Check the date range.** It is in `configuration[]`, in a connector-specific format (Google Ads: the
+   `selection` entry, `dateSelection.dateFrom` / `dateTo`). It should be relative. A fixed range re-pulls the
+   same days on every run, so tell the user instead of scheduling it.
+4. **Check `updateMethod`.** `APPEND` with overlapping windows creates duplicate rows. `REPLACE` with a short
+   window drops older days from the raw dataset, so something downstream must keep the history (a partition
+   or upsert dataflow).
+5. **Give the pre-write briefing:** current and new schedule, dataset and stream ID, and which dataflows will
+   now run as a result. A request to look at a schedule is not a request to change it.
+
+### Fields
+
+| Field | Daily example | Manual |
+|---|---|---|
+| `scheduleExpression` (Quartz cron) | `0 42 6 * * ? TZ=America/New_York` | `null` |
+| `advancedScheduleJson` (a JSON **string**; drives the UI) | `{"type":"DAY","at":"06:42 AM","timezone":"America/New_York"}` | `{"type":"MANUAL","timezone":"UTC"}` |
+| `scheduleState` | `ACTIVE` | `MANUAL` |
+
+- Set all three so they agree. `configuration[]` may also hold `schedule.type: MANUAL` and `schedule.timezone`.
+  Removing them from the PUT has no effect (the server keeps them). Domo still reported the schedule as active with
+  the right next run, so judge by the three fields and `nextUpdate`, and confirm the first scheduled run happened.
+- Only the daily type has been written through the API. For weekly, hourly or other types, have one connector set
+  up in the UI, read its stream, and copy these fields rather than guessing the JSON.
+- The saved minute can differ from what the user remembers (one set "at 6:00" was stored as 6:42). When asked
+  to match another connector, copy its stored values and tell the user the actual time.
+
+### Update
+
+`PUT` replaces the whole stream, so send back the full object from a fresh `GET`. Run from the project root.
+It is a dry run until `APPLY = True`.
+
+```bash
+if [ -f .env ]; then export $(grep -v '^#' .env | xargs); fi
+python3 - <<'EOF'
+import json, os, time, urllib.request
+DATASET, HOUR, MINUTE, TZ, APPLY = "<datasetId>", 6, 0, "America/New_York", False   # HOUR is 0-23
+
+def call(method, path, body=None):
+    r = urllib.request.Request(f"https://{os.environ['DOMO_INSTANCE']}{path}", method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"X-DOMO-Developer-Token": os.environ["DOMO_ACCESS_TOKEN"], "Content-Type": "application/json"})
+    text = urllib.request.urlopen(r).read().decode()
+    return json.loads(text) if text else {}
+
+FIELDS = ("scheduleExpression", "advancedScheduleJson", "scheduleState")
+config = lambda s: {c["name"]: c["value"] for c in s["configuration"] if not c["name"].startswith("schedule.")}
+
+sid = call("GET", f"/api/data/v3/datasources/{DATASET}")["streamId"]
+before = call("GET", f"/api/data/v1/streams/{sid}")
+new = json.loads(json.dumps(before))
+new["scheduleExpression"] = f"0 {MINUTE} {HOUR} * * ? TZ={TZ}"
+at = f"{HOUR % 12 or 12:02d}:{MINUTE:02d} {'AM' if HOUR < 12 else 'PM'}"
+new["advancedScheduleJson"] = json.dumps({"type": "DAY", "at": at, "timezone": TZ}, separators=(",", ":"))
+new["scheduleState"] = "ACTIVE"
+
+print(before["dataSource"]["name"], "| stream", sid, "|", before["updateMethod"])
+for k in FIELDS:
+    print(f"  {k}: {before[k]} -> {new[k]}")
+
+if APPLY:
+    call("PUT", f"/api/data/v1/streams/{sid}", new)
+    time.sleep(3)
+    after = call("GET", f"/api/data/v1/streams/{sid}")
+    nxt = after["dataSource"].get("nextUpdate")
+    print("schedule saved:", all(after[k] == new[k] for k in FIELDS))
+    print("config unchanged:", config(after) == config(before),
+          "| account same:", (after.get("account") or {}).get("id") == (before.get("account") or {}).get("id"),
+          "| update method same:", after["updateMethod"] == before["updateMethod"])
+    print("next run (local time):", time.strftime("%F %T %Z", time.localtime(nxt / 1000)) if nxt else None)
+EOF
+```
+
+Every check should print `True`, and the next run should be at the expected time.
 
 ---
 

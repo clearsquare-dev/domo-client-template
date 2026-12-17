@@ -76,6 +76,9 @@ deploying. Existing ones can be read with `GET /api/social/v4/alerts/{id}`.
 - JavaScript calls Domo with `const codeengine = require('codeengine');` and
   `await codeengine.sendRequest(method, url, body, null, contentType)`. There is no `require('domo')`.
 - Export every function in `module.exports = { … }`, under the same names as `manifest.functions[].name`.
+- Every **top-level** function in the code becomes a package function, whether or not it is exported or in the manifest.
+  Helpers without an output then block release in the UI ("output configuration" required). Define helpers inside the
+  function that uses them.
 - Manifest entries use the stored shape: `{name, displayName, description, inputs:[{name, displayName, type, value:null, nullable, isList, children:null, entitySubType:null}], output:{…}}`.
   `type` values are lowercase: `text`, `number`, `decimal`, `boolean`, `object`, `dataset`, `date`, `datetime`.
 - `ce-create` and `ce-version` re-read the stored version and fail if the list flags differ from the manifest.

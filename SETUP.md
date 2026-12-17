@@ -28,11 +28,20 @@ Expect `200`. A `401` means the token or instance is wrong.
 Fill in the **Context for this Project** section at the bottom of `CLAUDE.md`
 (client name, industry, engagement goal, data sources).
 
-## 5. (Optional) Per-source instances
+## 5. Link the shared skills
+A new client repo starts with its own copies of the skills, which don't receive
+updates. With `domo-client-template` cloned next to it, link them:
+```bash
+../domo-client-template/link-skills.sh .
+```
+Skip this if the repo is shared with people who don't have the template cloned.
+See **Shared skills** in the template's `README.md`.
+
+## 6. (Optional) Per-source instances
 Uncomment and set extra vars in `.env` as needed, e.g.
 `FIELDROUTES_INSTANCE=...`.
 
-## 6. (Optional) Domo CLI — publishing Custom Apps
+## 7. (Optional) Domo CLI — publishing Custom Apps
 Only needed to publish pro-code apps (`domo publish`) or use the SID fallback.
 - **Once per machine:** install the CLI (`npm install -g ryuu@latest`) and add the
   `domo()` shell function from the **Domo CLI jail** section of `CLAUDE.md` to

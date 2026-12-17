@@ -42,6 +42,16 @@ def rename_page(page_id, title):
     st, out = req("PUT", f"/api/content/v1/pages/{page_id}", {"pageId": page_id, "title": title, "pageName": title})
     assert st < 300, out
 
+def add_page(app_id, title):
+    """Add a page (tab) to an existing app; returns the new pageId. It goes after the existing pages in the nav."""
+    st, out = req("GET", f"/api/content/v1/dataapps/{app_id}"); assert st < 300, out
+    owner = j(out)["owners"][0]["id"]
+    body = {"owners": [{"id": owner, "type": "USER", "displayName": None}], "type": "dataappview",
+            "title": title, "pageName": title, "locked": False, "mobileEnabled": True,
+            "sharedViewPage": True, "virtualPage": False}
+    st, out = req("POST", f"/api/content/v1/dataapps/{app_id}/views", body); assert st < 300, out
+    return j(out)["view"]["pageId"]
+
 def set_pages_visible(app_id):
     st, out = req("GET", f"/api/content/v1/dataapps/{app_id}?includeHiddenViews=true"); app = j(out)
     for v in app["views"]: v["visible"] = True
