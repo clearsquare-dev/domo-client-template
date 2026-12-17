@@ -26,7 +26,8 @@ token. Worked example: `manual/sales_churn_demo/` (README, data generator, `buil
    (status flags, first/last dates, cohort year, order type) rather than relying on beast modes.
 2. **Dataset** — `scripts/create_dataset.py <csv> "<name>"` creates an API dataset from the CSV
    header (types inferred, override with `--types`) and loads the rows.
-3. **App + page** — `scripts/domo_api.py` has `create_app()` / `rename_page()`.
+3. **App + pages** — `scripts/domo_api.py` has `create_app()` (returns the landing page), `rename_page()` and
+   `add_page(app_id, title)` for each extra tab.
 4. **Cards** — build bodies with `scripts/cards_lib.py`, create with `PUT /api/content/v3/cards/kpi?pageId=`.
    Save card IDs to a JSON file keyed by a stable name; make the script idempotent (skip existing keys).
 5. **Verify every card** — `POST /api/content/v1/cards/{id}/data` for rows, then read the definition
@@ -49,6 +50,7 @@ wraps it (`req(method, path, body=None, raw=None, ctype=...)` returns `(status, 
 | Query check | `POST /api/query/v1/execute/{id}` `{"sql":"SELECT COUNT(*) FROM table"}` | Confirms types and row count. |
 | Create app | `POST /api/content/v1/dataapps` `{"title","description"}` | Returns `dataAppId` and `landingViewId` (= first page ID). |
 | Rename page | `PUT /api/content/v1/pages/{pageId}` `{"pageId","title","pageName"}` | |
+| Add page (tab) | `POST /api/content/v1/dataapps/{appId}/views` `{"owners":[{"id":<ownerId>,"type":"USER","displayName":null}],"type":"dataappview","title":T,"pageName":T,"locked":false,"mobileEnabled":true,"sharedViewPage":true,"virtualPage":false}` | `ownerId` = `owners[0].id` from `GET …/dataapps/{appId}`. New page ID is `view.pageId`; it appears in the nav after the existing pages (nav label = `pageName`). A body with only `title`/`viewOrder` returns a generic 400. Verified 2026-12-14 (`domo_api.add_page`). |
 | Whole app | `GET/PUT /api/content/v1/dataapps/{id}?includeHiddenViews=true` | Round-trip to set `views[].visible`, theme, nav. |
 | Read card def | `PUT /api/content/v3/cards/kpi/definition` `{"urn":"<cardId>"}` | Ground truth for any card shape — read a UI-built card of the same chart type before inventing one. |
 | Create card | `PUT /api/content/v3/cards/kpi?pageId={pageId}` | POST is 405. Generic `400 Bad Request` = body-shape problem. |
@@ -105,8 +107,17 @@ definition endpoint and copy its mappings.
 
 ### Other rules
 
-- `big_number.columns` must hold exactly one aggregated column for every chart type (the create
-  API rejects an empty one). Hide it on the page with `hideSummary` in the layout if unwanted.
+- **No summary number unless the user asks for one.** An update (`PUT /api/content/v3/cards/kpi/{id}`) accepts a
+  definition with no `big_number` subscription at all and saves the card without a summary (verified 2026-11-20).
+  Create (`PUT /api/content/v3/cards/kpi?pageId=`) also accepts a definition with no `big_number` (verified
+  2026-12-14, 37 cards of every type above). If a `big_number` IS sent, its `columns` must hold exactly one
+  aggregated column (an empty one is rejected on create). Dropdown/checkbox selectors keep theirs (`COUNT` of the
+  column). Hide any remaining summary on the page with `hideSummary` in the layout.
+- Sort by a value you don't show: put a card beast mode in `formulas.card` without a column for it, and set
+  `main.orderBy = [{"formulaId": "<id>", "order": "DESCENDING"}]`. Useful when the shown measure has NULLs, which
+  sort first when descending (e.g. sort by `SUM(COALESCE(\`Spend\`, 0))` while showing `SUM(\`Spend\`)`).
+- Selector values A–Z: `main.orderBy = [{"column": "<col>", "order": "ASCENDING"}]`; multi-select is chart override
+  `allow_multi_select: "true"`.
 - Count distinct: `{"column":"X","aggregation":"COUNT","distinct":true}`. `COUNT_DISTINCT` → 400.
 - Month buckets: column `{"column":"CalendarMonth","calendar":true,"mapping":"ITEM"}` with
   `main.dateGrain = {"column":"<date>","dateTimeElement":"MONTH"}`; groupBy `{"column":"CalendarMonth","calendar":true}`.
